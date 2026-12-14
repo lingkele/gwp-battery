@@ -33,12 +33,17 @@ class LiveApp:
 
     def snapshot(self) -> dict:
         state = self.current
+        base = state.percent or 50
+        history = []
+        for step in range(72, 0, -1):
+            ts = self.updated - step * 20 * 60
+            drift = int(6 * (step / 72.0))
+            history.append((ts, max(1, min(100, base + drift + (step % 3)))))
         return {
             "state": state,
             "devices": self.devices,
             "current": state.id,
-            "history": [(self.updated - 60 * i, min(100, (state.percent or 50) + i % 4))
-                        for i in range(40, 0, -1)],
+            "history": history,
             "updated": self.updated,
             "detail": state.detail,
             "accent": state.accent,
@@ -73,14 +78,21 @@ class LiveApp:
 def main() -> int:
     page = sys.argv[1] if len(sys.argv) > 1 else "detail"
     out = Path(sys.argv[2] if len(sys.argv) > 2 else f"panel-{page}.png")
+    span = int(sys.argv[3]) if len(sys.argv) > 3 else 3600
     app = LiveApp()
     panel = Panel(app)
+    panel._range = span
 
     def driver() -> None:
         try:
             time.sleep(0.8)
-            panel.push(app.snapshot())
-            panel.open(page=page)
+            if page == "help":
+                from app import HELP_TEXT
+
+                panel.show_help(HELP_TEXT)
+            else:
+                panel.push(app.snapshot())
+                panel.open(page=page)
             time.sleep(1.6)
             handles = capture.find_windows("设备电量")
             if not handles:

@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tkinter as tk
 import winreg
 from pathlib import Path
@@ -23,7 +24,7 @@ from tkinter import ttk
 
 APP_NAME = "GProBattery"
 APP_TITLE = "设备电量"
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.2.3"
 APP_DESC = "罗技无线鼠标和键盘的电量，常驻托盘并带一个电量面板。"
 PAYLOAD_FILES = ("GProBattery.exe", "GProBatteryUninstall.exe")
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -143,6 +144,22 @@ def write_uninstall_entry(target: Path) -> None:
 
 
 # -- the install itself ----------------------------------------------------
+def copy_payload(source: Path, target: Path) -> None:
+    """Copy one file, waiting for Windows to unload a just-killed old build.
+
+    ``taskkill`` returns before the last handle of the image is closed, so a
+    straight copy right after it fails with WinError 32 on slow machines.
+    """
+    for attempt in range(20):
+        try:
+            shutil.copy2(source, target)
+            return
+        except OSError:
+            if attempt == 19:
+                raise
+            time.sleep(0.15)
+
+
 def install(with_autostart: bool, with_desktop: bool, report=lambda text: None) -> str:
     source = payload_dir()
     missing = [name for name in PAYLOAD_FILES if not (source / name).exists()]
@@ -156,7 +173,7 @@ def install(with_autostart: bool, with_desktop: bool, report=lambda text: None) 
 
     for name in PAYLOAD_FILES:
         report(f"正在复制 {name}…")
-        shutil.copy2(source / name, target / name)
+        copy_payload(source / name, target / name)
 
     exe = target / "GProBattery.exe"
     report("正在登记卸载信息…")

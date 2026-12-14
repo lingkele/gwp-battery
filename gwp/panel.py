@@ -29,6 +29,10 @@ NUM_FONT = "Segoe UI Semibold"
 
 PAGE_DETAIL = "detail"
 PAGE_DEVICES = "devices"
+PAGE_HELP = "help"
+
+RANGES = ((3600, "1 时"), (6 * 3600, "6 时"), (24 * 3600, "24 时"))
+RANGE_HINT = {3600: "60 分钟前", 6 * 3600: "6 小时前", 24 * 3600: "24 小时前"}
 
 
 def _mix(color_a: str, color_b: str, ratio: float) -> str:
@@ -112,6 +116,9 @@ class Panel:
         self._page = PAGE_DETAIL
         self._wanted_page = PAGE_DETAIL
         self._pages: dict[str, tk.Frame] = {}
+        self._range = 3600
+        self._range_chips: dict[int, tk.Label] = {}
+        self._help_text = ""
 
     # -- called from the tray thread ---------------------------------------
     def push(self, payload: dict) -> None:
@@ -243,7 +250,29 @@ class Panel:
         try:
             root.attributes("-topmost", True)
             root.after(600, lambda: root.attributes("-topmost", False))
+            # A launcher that starts us minimised can make the very first
+            # ShowWindow map the panel as an icon; a second deiconify restores it.
+            root.after(350, self._ensure_visible)
         except Exception:
+            pass
+
+    def _ensure_visible(self) -> None:
+        """Undo a minimised first mapping.
+
+        Windows applies the launcher's STARTUPINFO show state to the first
+        ShowWindow of a process, so a panel started from a minimised console
+        maps as an icon and stays that way.  A second deiconify honours
+        SW_RESTORE and brings it back.
+        """
+        root = self._root
+        if root is None or not self._visible:
+            return
+        try:
+            if root.state() == "iconic":
+                self._log("ensure_visible: restore")
+                root.deiconify()
+                root.lift()
+        except tk.TclError:
             pass
 
     def _dark_title_bar(self, root: tk.Tk) -> None:
@@ -284,6 +313,9 @@ class Panel:
             if other is not frame:
                 other.pack_forget()
         frame.pack(fill="both", expand=True)
+        if self._root is not None:
+            title = "设备电量 · 使用说明" if name == PAGE_HELP else "设备电量"
+            self._root.title(title)
         self._log(f"_set_page({name})")
 
         root = self._root
@@ -329,6 +361,8 @@ class Panel:
             return
         if self._page == PAGE_DEVICES:
             self._fill_devices(payload)
+        elif self._page == PAGE_HELP:
+            return
         else:
             self._apply_detail(payload)
 
@@ -356,6 +390,7 @@ class Panel:
 
         self._pages[PAGE_DETAIL] = self._build_detail(root)
         self._pages[PAGE_DEVICES] = self._build_devices(root)
+        self._pages[PAGE_HELP] = self._build_help(root)
         self._pages[PAGE_DETAIL].pack(fill="both", expand=True)
 
         self._apply(self.app.snapshot())
@@ -410,8 +445,19 @@ class Panel:
         card.pack(fill="x", padx=pad, pady=(px(12), 0))
         inner = tk.Frame(card, bg=CARD)
         inner.pack(fill="x", padx=px(12), pady=px(10))
-        tk.Label(inner, text="最近一小时电量", bg=CARD, fg=MUTED, anchor="w",
-                 font=(UI_FONT, -fs(9))).pack(fill="x")
+        head = tk.Frame(inner, bg=CARD)
+        head.pack(fill="x")
+        tk.Label(head, text="电量趋势", bg=CARD, fg=MUTED, anchor="w",
+                 font=(UI_FONT, -fs(9))).pack(side="left")
+        chips = tk.Frame(head, bg=CARD)
+        chips.pack(side="right")
+        for seconds, text in RANGES:
+            chip = tk.Label(chips, text=text, bg=CARD, fg=MUTED, cursor="hand2",
+                            font=(UI_FONT, -fs(8)), padx=px(5), pady=px(1))
+            chip.pack(side="left", padx=(px(2), 0))
+            chip.bind("<Button-1>", lambda _e, s=seconds: self._on_range(s))
+            self._range_chips[seconds] = chip
+        self._paint_range()
         chart = tk.Canvas(inner, width=px(296), height=px(84), bg=CARD,
                           highlightthickness=0, bd=0)
         chart.pack(fill="x", pady=(px(6), 0))
@@ -435,18 +481,34 @@ class Panel:
 
         buttons = tk.Frame(page, bg=BG)
         buttons.pack(fill="x", padx=pad, pady=(px(12), px(4)))
-        tk.Button(buttons, text="所有设备", command=self._on_devices,
-                  bg=CARD_HI, fg=FG, activebackground=TRACK, activeforeground=FG,
-                  bd=0, relief="flat", highlightthickness=0, cursor="hand2",
-                  font=(UI_FONT, -fs(10)), padx=px(16), pady=px(6)).pack(side="left")
-        tk.Button(buttons, text="立即刷新", command=self._on_refresh,
-                  bg=BG, fg=MUTED, activebackground=BG, activeforeground=FG,
-                  bd=0, relief="flat", highlightthickness=0, cursor="hand2",
-                  font=(UI_FONT, -fs(10)), padx=px(8), pady=px(6)).pack(side="left")
-        tk.Button(buttons, text="退出", command=self._on_quit,
-                  bg=BG, fg=MUTED, activebackground=BG, activeforeground=FG,
-                  bd=0, relief="flat", highlightthickness=0, cursor="hand2",
-                  font=(UI_FONT, -fs(10)), padx=px(8), pady=px(6)).pack(side="right")
+        devices_btn = tk.Button(buttons, text="所有设备", command=self._on_devices,
+                                bg=CARD_HI, fg=FG, activebackground=TRACK,
+                                activeforeground=FG, bd=0, relief="flat",
+                                highlightthickness=0, cursor="hand2",
+                                font=(UI_FONT, -fs(10)), padx=px(16), pady=px(6))
+        devices_btn.pack(side="left")
+        refresh_btn = tk.Button(buttons, text="立即刷新", command=self._on_refresh,
+                                bg=BG, fg=MUTED, activebackground=BG,
+                                activeforeground=FG, bd=0, relief="flat",
+                                highlightthickness=0, cursor="hand2",
+                                font=(UI_FONT, -fs(10)), padx=px(8), pady=px(6))
+        refresh_btn.pack(side="left")
+        quit_btn = tk.Button(buttons, text="退出", command=self._on_quit,
+                             bg=BG, fg=MUTED, activebackground=BG,
+                             activeforeground=FG, bd=0, relief="flat",
+                             highlightthickness=0, cursor="hand2",
+                             font=(UI_FONT, -fs(10)), padx=px(8), pady=px(6))
+        quit_btn.pack(side="right")
+        help_btn = tk.Button(buttons, text="帮助", command=self.app.show_help,
+                             bg=BG, fg=MUTED, activebackground=BG,
+                             activeforeground=FG, bd=0, relief="flat",
+                             highlightthickness=0, cursor="hand2",
+                             font=(UI_FONT, -fs(10)), padx=px(8), pady=px(6))
+        help_btn.pack(side="right")
+        self._hover_button(devices_btn, CARD_HI, TRACK)
+        self._hover_button(refresh_btn, BG, CARD)
+        self._hover_button(help_btn, BG, CARD)
+        self._hover_button(quit_btn, BG, CARD)
 
         tk.Label(page, text="关闭窗口后仍在托盘运行", bg=BG, fg=HINT,
                  font=(UI_FONT, -fs(8))).pack(pady=(0, px(10)))
@@ -474,18 +536,78 @@ class Panel:
 
         buttons = tk.Frame(page, bg=BG)
         buttons.pack(fill="x", padx=pad, pady=(px(10), px(4)))
-        tk.Button(buttons, text="返回", command=self._on_back,
-                  bg=CARD_HI, fg=FG, activebackground=TRACK, activeforeground=FG,
-                  bd=0, relief="flat", highlightthickness=0, cursor="hand2",
-                  font=(UI_FONT, -fs(10)), padx=px(16), pady=px(6)).pack(side="left")
-        tk.Button(buttons, text="立即刷新", command=self._on_refresh,
-                  bg=BG, fg=MUTED, activebackground=BG, activeforeground=FG,
-                  bd=0, relief="flat", highlightthickness=0, cursor="hand2",
-                  font=(UI_FONT, -fs(10)), padx=px(8), pady=px(6)).pack(side="left")
+        back_btn = tk.Button(buttons, text="返回", command=self._on_back,
+                             bg=CARD_HI, fg=FG, activebackground=TRACK,
+                             activeforeground=FG, bd=0, relief="flat",
+                             highlightthickness=0, cursor="hand2",
+                             font=(UI_FONT, -fs(10)), padx=px(16), pady=px(6))
+        back_btn.pack(side="left")
+        refresh_btn = tk.Button(buttons, text="立即刷新", command=self._on_refresh,
+                                bg=BG, fg=MUTED, activebackground=BG,
+                                activeforeground=FG, bd=0, relief="flat",
+                                highlightthickness=0, cursor="hand2",
+                                font=(UI_FONT, -fs(10)), padx=px(8), pady=px(6))
+        refresh_btn.pack(side="left")
+        self._hover_button(back_btn, CARD_HI, TRACK)
+        self._hover_button(refresh_btn, BG, CARD)
 
         tk.Label(page, text="点击一行即可切换托盘显示", bg=BG, fg=HINT,
                  font=(UI_FONT, -fs(8))).pack(pady=(0, px(10)))
         return page
+
+    def _build_help(self, root: tk.Tk) -> tk.Frame:
+        px, fs = self._px, self._fs
+        page = tk.Frame(root, bg=BG)
+
+        pad = px(20)
+        tk.Frame(page, bg=BG, width=px(360), height=1).pack()
+
+        head = tk.Frame(page, bg=BG)
+        head.pack(fill="x", padx=pad, pady=(px(16), 0))
+        tk.Label(head, text="使用说明", bg=BG, fg=FG, anchor="w",
+                 font=(UI_FONT, -fs(13))).pack(fill="x")
+        tk.Label(head, text="关闭窗口不影响托盘运行", bg=BG, fg=MUTED, anchor="w",
+                 font=(UI_FONT, -fs(9))).pack(fill="x", pady=(px(3), 0))
+
+        body = tk.Frame(page, bg=CARD)
+        body.pack(fill="both", expand=True, padx=pad, pady=(px(12), 0))
+        box = tk.Text(body, height=16, width=1, bg=CARD, fg=FG, bd=0,
+                      highlightthickness=0,
+                      wrap="word", font=(UI_FONT, -fs(9)),
+                      padx=px(12), pady=px(10), spacing1=px(1), spacing3=px(3),
+                      cursor="arrow", insertwidth=0, selectbackground=TRACK,
+                      relief="flat")
+        box.pack(fill="both", expand=True)
+
+        def scroll(event) -> str:
+            box.yview_scroll(-1 if event.delta > 0 else 1, "units")
+            return "break"
+
+        box.bind("<MouseWheel>", scroll)
+        box.configure(state="disabled")
+        self._w["help_box"] = box
+
+        buttons = tk.Frame(page, bg=BG)
+        buttons.pack(fill="x", padx=pad, pady=(px(12), px(4)))
+        back = tk.Button(buttons, text="返回", command=self._on_back,
+                         bg=CARD_HI, fg=FG, activebackground=TRACK,
+                         activeforeground=FG, bd=0, relief="flat",
+                         highlightthickness=0, cursor="hand2",
+                         font=(UI_FONT, -fs(10)), padx=px(16), pady=px(6))
+        back.pack(side="left")
+        close = tk.Button(buttons, text="关闭窗口", command=self.close,
+                          bg=BG, fg=MUTED, activebackground=BG,
+                          activeforeground=FG, bd=0, relief="flat",
+                          highlightthickness=0, cursor="hand2",
+                          font=(UI_FONT, -fs(10)), padx=px(8), pady=px(6))
+        close.pack(side="right")
+        self._hover_button(back, CARD_HI, TRACK)
+        self._hover_button(close, BG, CARD)
+        return page
+
+    def _hover_button(self, button: tk.Button, normal: str, hover: str) -> None:
+        button.bind("<Enter>", lambda _e: button.configure(bg=hover), add="+")
+        button.bind("<Leave>", lambda _e: button.configure(bg=normal), add="+")
 
     def _window_image(self, root: tk.Tk):
         from PIL import ImageTk
@@ -533,6 +655,7 @@ class Panel:
 
         self._toggles["low"].set(payload.get("notify_low", True))
         self._toggles["auto"].set(payload.get("autostart", False))
+        self._paint_range()
 
     def _fill_devices(self, payload: dict) -> None:
         px, fs = self._px, self._fs
@@ -587,13 +710,30 @@ class Panel:
         note.pack(fill="x", pady=(px(2), 0))
 
         device_id = device.id
+        hot = _mix(base, FG, 0.07)
+        widgets = (row, inner, value, dot, block, title, note)
 
         def choose(_event=None, target=device_id) -> None:
             self.app.select_device(target)
             self.open(PAGE_DETAIL)
 
-        for widget in (row, inner, value, dot, block, title, note):
+        def paint(color: str) -> None:
+            for widget in widgets:
+                try:
+                    widget.configure(bg=color)
+                except tk.TclError:
+                    pass
+
+        def enter(_event=None) -> None:
+            paint(hot)
+
+        def leave(_event=None) -> None:
+            paint(base)
+
+        for widget in widgets:
             widget.bind("<Button-1>", choose)
+            widget.bind("<Enter>", enter, add="+")
+            widget.bind("<Leave>", leave, add="+")
 
     def _draw_gauge(self, percent, charging: bool, present: bool, accent: str) -> None:
         canvas: tk.Canvas = self._w["gauge"]
@@ -638,7 +778,8 @@ class Panel:
         w = int(canvas.winfo_reqwidth())
         h = int(canvas.winfo_reqheight())
         now = time.time()
-        pts = [(ts, pct) for ts, pct in history if pct is not None and now - ts <= 3600]
+        span = float(self._range)
+        pts = [(ts, pct) for ts, pct in history if pct is not None and now - ts <= span]
         if len(pts) < 2:
             canvas.create_text(w / 2, h / 2, text="正在收集数据…", fill=HINT,
                                font=(UI_FONT, -fs(9)))
@@ -651,13 +792,11 @@ class Panel:
                                dash=(px(1), px(4)) if level != 50 else None)
         canvas.create_text(right, bottom + px(9), text="现在", fill=HINT,
                            font=(UI_FONT, -fs(8)), anchor="e")
-        canvas.create_text(left, bottom + px(9), text="60 分钟前", fill=HINT,
-                           font=(UI_FONT, -fs(8)), anchor="w")
-
-        span = max(120.0, now - pts[0][0])
+        canvas.create_text(left, bottom + px(9), text=RANGE_HINT.get(self._range, ""),
+                           fill=HINT, font=(UI_FONT, -fs(8)), anchor="w")
 
         def coords(ts: float, pct: float) -> tuple[float, float]:
-            x = left + (right - left) * max(0.0, 1 - (now - ts) / span)
+            x = left + (right - left) * max(0.0, min(1.0, 1 - (now - ts) / span))
             y = bottom - (bottom - top) * max(0, min(100, pct)) / 100
             return x, y
 
@@ -674,6 +813,21 @@ class Panel:
                            fill=accent, outline=CARD)
 
     # -- actions -----------------------------------------------------------
+    def _paint_range(self) -> None:
+        for seconds, chip in self._range_chips.items():
+            active = seconds == self._range
+            chip.configure(bg=CARD_HI if active else CARD,
+                           fg=FG if active else MUTED)
+
+    def _on_range(self, seconds: int) -> None:
+        if seconds == self._range:
+            return
+        self._range = seconds
+        self._paint_range()
+        payload = self._payload or {}
+        self._draw_chart(payload.get("history") or [],
+                         payload.get("accent") or MUTED)
+
     def _on_refresh(self) -> None:
         self.app.refresh_now()
 
@@ -696,7 +850,15 @@ class Panel:
         self.app.set_autostart(bool(value))
 
     def _show_help(self, text: str) -> None:
-        ctypes.windll.user32.MessageBoxW(None, text, "设备电量 · 使用说明", 0x40)
+        self._help_text = text
+        box = self._w.get("help_box")
+        if box is not None:
+            box.configure(state="normal")
+            box.delete("1.0", "end")
+            box.insert("1.0", text)
+            box.configure(state="disabled")
+            box.yview_moveto(0)
+        self.open(PAGE_HELP)
 
     # -- dpi ---------------------------------------------------------------
     @staticmethod

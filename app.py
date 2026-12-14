@@ -18,7 +18,7 @@ from gwp.theme import level_color
 
 APP_NAME = "GProBattery"
 APP_TITLE = "设备电量"
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.2.3"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home())) / APP_NAME
 CONFIG_FILE = CONFIG_DIR / "settings.json"
@@ -38,18 +38,23 @@ FONT_CANDIDATES = [
 
 HELP_TEXT = (
     f"{APP_TITLE} {APP_VERSION}\n\n"
-    "左键单击托盘图标（或双击）打开面板，右键打开菜单。\n\n"
-    "· 面板上方可以在「详情」和「所有设备」之间切换；详情页是当前设备的\n"
-    "  大号电量表盘和最近一小时曲线，所有设备页列出每个设备的电量。\n"
-    "· 托盘右键菜单里可以直接切换要看哪个设备，图标显示的就是它。\n"
-    "· 关掉窗口后程序仍在托盘运行。图标在任务栏右下角；如果看不到，\n"
-    "  点任务栏的 ∧ 打开隐藏图标区，把它拖到任务栏上即可常驻显示。\n"
+    "左键单击托盘图标打开面板，右键打开菜单。\n"
+    "关掉窗口后程序仍在托盘运行。\n\n"
+    "面板\n"
+    "· 详情页显示当前设备的大号电量表盘、状态和最近电量曲线。\n"
+    "· 曲线右上角可以切「1时 / 6时 / 24时」，看不同时间范围。\n"
+    "· 「所有设备」页列出全部带电池的设备，点一行就切到它。\n"
+    "· 「帮助」打开这一页，「立即刷新」马上重新读取一次。\n\n"
+    "托盘\n"
+    "· 右键菜单里可以直接切换要看哪个设备，图标显示的就是它。\n"
     "· 「开机自动启动」写入当前用户的启动项，无需管理员权限。\n"
-    "· 不需要安装 Logitech G HUB。\n\n"
-    "设备来源：\n"
+    "· 图标在任务栏右下角；如果看不到，点任务栏的 ∧ 打开隐藏图标区，\n"
+    "  把它拖到任务栏上即可常驻显示。\n\n"
+    "设备来源\n"
     "· 罗技鼠标/键盘：直接读 Lightspeed / Bolt / Unifying 接收器，\n"
     "  或用 USB 线直连的型号（HID++ 协议）。\n"
-    "· 蓝牙键盘/鼠标（含非罗技品牌）：读 Windows 缓存的蓝牙电池服务。"
+    "· 蓝牙键盘/鼠标（含非罗技品牌）：读 Windows 缓存的蓝牙电池服务。\n"
+    "· 不需要安装 Logitech G HUB。"
 )
 
 
