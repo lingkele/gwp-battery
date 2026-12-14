@@ -105,3 +105,7 @@ build.ps1          一键构建三个 exe
 - 请求先 ping device index 1–6（直连设备用 `0xFF`）找出在线设备；
 - 一个 feature 索引查询超时**不能**当成「不支持」缓存下来，否则一次瞬时丢包会让设备名
   永久读不到——这条踩过坑，`feature_index()` 现在超时只重试不写缓存。
+
+## 许可证
+
+MIT，见 [LICENSE](LICENSE)。
