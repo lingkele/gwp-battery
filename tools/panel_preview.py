@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import math
+import os
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -61,6 +62,62 @@ class LiveApp:
     def select_device(self, device_id):
         self.current = pick(self.devices, device_id)
 
+    def mouse_payload(self) -> dict:
+        from gwp import mouse
+
+        data = {"device": self.current.label, "dpi": None, "dpi_default": None,
+                "firmware": [], "note": "这款设备不提供 DPI 设置",
+                "lighting_note": "这款鼠标不通过 HID++ 暴露灯效"}
+        handle = self.monitor.handle(self.current.id)
+        if handle is None:
+            return data
+        rx, dev = handle
+        dpi = mouse.read_dpi(rx, dev)
+        if dpi is not None:
+            data["dpi"] = dpi.dpi
+            data["dpi_default"] = dpi.default
+            data["note"] = f"范围 {dpi.minimum}–{dpi.maximum}，默认 {dpi.default}"
+        data["firmware"] = [
+            {"name": fw.name or "固件", "version": fw.version, "boot": fw.kind == 1}
+            for fw in mouse.read_firmware(rx, dev) if fw.kind in (0, 1)
+        ]
+        state = mouse.read_lighting(rx, dev)
+        zone = state.logo if state is not None else None
+        if zone is not None:
+            data["lighting"] = {
+                "zone": zone.index,
+                "mode": mouse.EFFECT_STATIC,
+                "color": list(zone.color or (0, 120, 212)),
+                "speed": 5,
+                "effects": sorted(zone.effects),
+                "note": "改动立刻生效；重插鼠标或切换配置后恢复出厂灯效",
+            }
+        return data
+
+    def set_lighting(self, **changes) -> None:
+        from gwp import mouse
+
+        handle = self.monitor.handle(self.current.id)
+        if handle is None:
+            return
+        rx, dev = handle
+        state = mouse.read_lighting(rx, dev)
+        zone = state.logo if state is not None else None
+        if zone is None:
+            return
+        speed = max(1, min(10, int(changes.get("speed") or 5)))
+        mouse.write_lighting(rx, dev, zone.index,
+                             int(changes.get("mode") or mouse.EFFECT_STATIC),
+                             tuple(changes.get("color") or zone.color or (0, 120, 212)),
+                             period=12000 // speed)
+
+    def set_dpi(self, dpi: int) -> None:
+        from gwp import mouse
+
+        handle = self.monitor.handle(self.current.id)
+        if handle is not None:
+            mouse.write_dpi(handle[0], handle[1], int(dpi))
+
     def refresh_now(self):
         pass
 
@@ -94,6 +151,35 @@ class DemoApp(LiveApp):
         self.notify_low = True
         self.autostart = False
         self.updated = time.time()
+        self.dpi = 1600
+
+    def mouse_payload(self) -> dict:
+        return {
+            "device": "G Pro Wireless Gaming Mouse",
+            "dpi": self.dpi,
+            "dpi_default": 800,
+            "firmware": [{"name": "MPM", "version": "2.0.38", "boot": False},
+                         {"name": "BOT", "version": "2.0.38", "boot": True}],
+            "note": "范围 100–16000，默认 800",
+            "lighting": {
+                "zone": 1,
+                "mode": int(os.environ.get("GWP_PREVIEW_LIGHT", "1")),
+                "color": [0, 120, 212],
+                "speed": 5,
+                "effects": [0, 1, 3, 10],
+                "note": "改动立刻生效；重插鼠标或切换配置后恢复出厂灯效",
+            },
+            "lighting_note": "灯效只在这款鼠标支持时才会出现",
+        }
+
+    def set_lighting(self, **changes) -> None:
+        pass
+
+    def open_mouse(self) -> None:
+        pass
+
+    def set_dpi(self, dpi: int) -> None:
+        self.dpi = int(dpi)
 
 
 def main() -> int:
@@ -114,7 +200,10 @@ def main() -> int:
 
                 panel.show_help(HELP_TEXT)
             else:
-                panel.push(app.snapshot())
+                payload = app.snapshot()
+                if page == "mouse":
+                    payload["mouse"] = app.mouse_payload()
+                panel.push(payload)
                 panel.open(page=page)
             time.sleep(1.6)
             handles = capture.find_windows("设备电量")

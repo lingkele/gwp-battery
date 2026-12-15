@@ -136,6 +136,10 @@ class DeviceMonitor:
     def set_levels(self, levels: dict | None) -> None:
         self._hidpp.set_levels(levels)
 
+    def handle(self, device_id: str):
+        """The HID++ handle behind a device id, for the settings page."""
+        return self._hidpp.handle(device_id)
+
 
 def pick(devices: list[DeviceState], selected: str | None,
          selected_name: str | None = None) -> DeviceState | None:

@@ -16,10 +16,11 @@ from PIL import Image, ImageDraw, ImageFont
 from gwp.devices import DeviceMonitor, DeviceState, pick
 from gwp.panel import Panel
 from gwp.theme import level_color
+from gwp import mouse
 
 APP_NAME = "GProBattery"
 APP_TITLE = "设备电量"
-APP_VERSION = "1.2.4"
+APP_VERSION = "1.3.0"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home())) / APP_NAME
 CONFIG_FILE = CONFIG_DIR / "settings.json"
@@ -46,6 +47,8 @@ HELP_TEXT = (
     "· 详情页显示当前设备的大号电量表盘、状态和最近电量曲线。\n"
     "· 曲线右上角可以切「1时 / 6时 / 24时」，看不同时间范围。\n"
     "· 「所有设备」页列出全部带电池的设备，点一行就切到它。\n"
+    "· 「鼠标设置」页调指针速度（DPI）和灯效，改动立刻写进鼠标。\n"
+    "· 灯效支持常亮/呼吸/循环，还能选颜色和速度；关掉窗口不留后台服务。\n"
     "· 「帮助」打开这一页，「立即刷新」马上重新读取一次。\n\n"
     "托盘\n"
     "· 右键菜单里可以直接切换要看哪个设备，图标显示的就是它。\n"
@@ -63,7 +66,8 @@ HELP_TEXT = (
 
 def load_settings() -> dict:
     defaults = {"style": "percent", "notify_low": True, "poll": 60,
-                "first_run_done": False, "selected": None}
+                "first_run_done": False, "selected": None,
+                "selected_name": None, "lighting": {}}
     try:
         data = json.loads(CONFIG_FILE.read_text(encoding="utf-8-sig"))
         if isinstance(data, dict):
@@ -259,6 +263,142 @@ class TrayApp:
             "notify_low": bool(self.settings.get("notify_low", True)),
             "autostart": is_autostart_enabled(),
         }
+
+    def mouse_handle(self):
+        """Live HID++ handle for the selected device, when it is a Logitech mouse."""
+        try:
+            return self.monitor.handle(self.state.id)
+        except Exception as exc:
+            log_error("handle", exc)
+            return None
+
+    def mouse_payload(self) -> dict:
+        """DPI, firmware and lighting for the settings page (does HID++ reads)."""
+        state = self.state
+        data: dict = {
+            "device": state.label,
+            "dpi": None,
+            "dpi_default": None,
+            "firmware": [],
+            "note": "",
+            "lighting": None,
+            "lighting_note": "这款鼠标不通过 HID++ 暴露灯效",
+        }
+        handle = self.mouse_handle()
+        if handle is None:
+            data["note"] = "只有罗技鼠标支持这些设置"
+            return data
+        rx, dev = handle
+        try:
+            dpi = mouse.read_dpi(rx, dev)
+        except Exception as exc:
+            log_error("dpi", exc)
+            dpi = None
+        if dpi is not None:
+            data["dpi"] = dpi.dpi
+            data["dpi_default"] = dpi.default
+            data["note"] = f"范围 {dpi.minimum}–{dpi.maximum}，默认 {dpi.default}"
+        else:
+            data["note"] = "这款设备不提供 DPI 设置"
+        try:
+            data["firmware"] = [
+                {"name": fw.name or "固件", "version": fw.version, "boot": fw.kind == 1}
+                for fw in mouse.read_firmware(rx, dev) if fw.kind in (0, 1)
+            ]
+        except Exception as exc:
+            log_error("firmware", exc)
+        try:
+            data["lighting"] = self._describe_lighting(mouse.read_lighting(rx, dev),
+                                                       self._lighting_key())
+        except Exception as exc:
+            log_error("lighting", exc)
+        return data
+
+    def _lighting_key(self) -> str:
+        """One record per mouse, not per transport: cable and receiver differ."""
+        return self.state.name or self.state.id
+
+    def _wanted_lighting(self, device_id: str) -> dict:
+        """Per-device LED settings; older files kept a single flat record."""
+        store = self.settings.get("lighting") or {}
+        if set(store) & {"mode", "color", "speed"}:
+            store = {device_id: store}
+        return dict(store.get(device_id) or {})
+
+    def _describe_lighting(self, state, device_id: str) -> dict | None:
+        """Turn the raw zone table into what the panel needs to draw."""
+        zone = state.logo if state is not None else None
+        if zone is None:
+            return None
+        wanted = self._wanted_lighting(device_id)
+        mode = wanted.get("mode", mouse.EFFECT_STATIC)
+        if zone.ordinal(mode) is None:
+            mode = next((m for m in (mouse.EFFECT_STATIC, mouse.EFFECT_OFF)
+                         if zone.ordinal(m) is not None), None)
+        if mode is None:
+            return None
+        color = wanted.get("color") or list(zone.color or (0x00, 0x78, 0xD4))
+        return {
+            "zone": zone.index,
+            "mode": int(mode),
+            "color": [int(c) for c in color],
+            "speed": int(wanted.get("speed") or 5),
+            "effects": sorted(zone.effects),
+            "note": "改动立刻生效；重插鼠标或切换配置后恢复出厂灯效",
+        }
+
+    def set_lighting(self, **changes) -> None:
+        """Write one LED effect change; keys are mode, color and speed."""
+        key = self._lighting_key()
+        store = self.settings.get("lighting") or {}
+        if set(store) & {"mode", "color", "speed"}:
+            store = {key: store}
+        store = dict(store)
+        wanted = dict(store.get(key) or {})
+        wanted.update({k: v for k, v in changes.items() if v is not None})
+        store[key] = wanted
+        self.settings["lighting"] = store
+        save_settings(self.settings)
+        handle = self.mouse_handle()
+        if handle is not None:
+            rx, dev = handle
+            try:
+                payload = self.mouse_payload()
+            except Exception as exc:
+                log_error("lighting_payload", exc)
+                payload = {}
+            light = payload.get("lighting")
+            if light:
+                speed = max(1, min(10, int(wanted.get("speed") or 5)))
+                try:
+                    mouse.write_lighting(rx, dev, light["zone"],
+                                         int(wanted.get("mode", light["mode"])),
+                                         tuple(light.get("color") or (0, 0, 0)),
+                                         period=12000 // speed)
+                except Exception as exc:
+                    log_error("set_lighting", exc)
+        self.panel.push(self.mouse_snapshot())
+
+    def open_mouse(self) -> None:
+        """Open the settings page with a freshly read payload."""
+        self.panel.open(page="mouse")
+        self.panel.push(self.mouse_snapshot())
+
+    def mouse_snapshot(self) -> dict:
+        payload = self.snapshot()
+        payload["mouse"] = self.mouse_payload()
+        return payload
+
+    def set_dpi(self, dpi: int) -> None:
+        handle = self.mouse_handle()
+        if handle is None:
+            return
+        rx, dev = handle
+        try:
+            mouse.write_dpi(rx, dev, int(dpi))
+        except Exception as exc:
+            log_error("set_dpi", exc)
+        self.panel.push(self.mouse_snapshot())
 
     def select_device(self, device_id: str | None) -> None:
         """Show this device in the icon and the detail page."""
@@ -466,6 +606,9 @@ class TrayApp:
     def _open_devices(self, icon=None, item=None):
         self.panel.open(page="devices")
 
+    def _open_mouse(self, icon=None, item=None):
+        self.open_mouse()
+
     def _help(self, icon, item):
         self.show_help()
 
@@ -477,6 +620,7 @@ class TrayApp:
             pystray.MenuItem(lambda item: self._status_line(), None, enabled=False),
             pystray.MenuItem("打开面板", self._open_panel, default=True),
             pystray.MenuItem("所有设备…", self._open_devices),
+            pystray.MenuItem("鼠标设置…", self._open_mouse),
         ]
         if len(self.devices) > 1:
             items.append(pystray.Menu.SEPARATOR)

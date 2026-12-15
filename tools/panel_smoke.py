@@ -76,6 +76,27 @@ class StubApp:
         self.autostart = value
         self.calls.append(f"autostart={value}")
 
+    def mouse_payload(self) -> dict:
+        return {
+            "device": self.current.label,
+            "dpi": 1600,
+            "dpi_default": 800,
+            "firmware": [{"name": "MPM", "version": "2.0.38", "boot": False},
+                         {"name": "BOT", "version": "2.0.38", "boot": True}],
+            "note": "范围 100-16000，默认 800",
+            "lighting": {
+                "zone": 1,
+                "mode": 10,
+                "color": [61, 220, 132],
+                "speed": 8,
+                "effects": [0, 1, 3, 10],
+                "note": "改动立刻生效",
+            },
+        }
+
+    def set_lighting(self, **changes) -> None:
+        self.calls.append("lighting=" + ",".join(sorted(changes)))
+
 
 def main() -> int:
     app = StubApp()
@@ -95,6 +116,26 @@ def main() -> int:
         time.sleep(1.0)
         results.append(("devices page", panel._page == "devices" and panel._visible))
 
+        mouse = app.snapshot()
+        mouse["mouse"] = app.mouse_payload()
+        panel.push(mouse)
+        panel.open(page="mouse")
+        time.sleep(1.2)
+        results.append(("mouse page", panel._page == "mouse"
+                        and panel._light_enabled and panel._light_mode == 10))
+
+        # Clicking a colour dot and a mode chip must reach the app's setter.
+        from gwp.panel import LIGHT_COLORS
+
+        panel._light_dots[0][0].event_generate("<Button-1>", x=9, y=9)
+        time.sleep(0.4)
+        results.append(("colour click", panel._light_color == LIGHT_COLORS[0]
+                        and "lighting=color,speed" in app.calls))
+        panel._light_chips[0x01].event_generate("<Button-1>", x=5, y=5)
+        time.sleep(0.4)
+        results.append(("mode click", panel._light_mode == 0x01
+                        and "lighting=color,mode,speed" in app.calls))
+
         panel.close()
         time.sleep(0.8)
         results.append(("hidden", not panel._visible))
@@ -110,7 +151,7 @@ def main() -> int:
     panel.run()
     elapsed = time.time() - started
 
-    ok = all(passed for _, passed in results) and len(results) == 5 and elapsed < 20
+    ok = all(passed for _, passed in results) and len(results) == 8 and elapsed < 20
     for name, passed in results:
         print(f"{'ok  ' if passed else 'FAIL'} {name}")
     print(f"{'ok  ' if elapsed < 20 else 'FAIL'} stopped after {elapsed:.1f}s")

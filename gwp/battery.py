@@ -289,6 +289,19 @@ class MouseBattery:
             except (TypeError, ValueError):
                 continue
 
+    def handle(self, device_id: str) -> tuple[Receiver, int] | None:
+        """The live (receiver, device index) behind a device id.
+
+        Settings pages need the same handle the poller uses: a second HID handle
+        on the same endpoint would steal the replies of the first one.
+        """
+        if self._slots is None:
+            self._refresh_slots()
+        for slot in self._slots or ():
+            if f"hidpp:{slot.endpoint['product_id']}:{slot.dev:02x}" == device_id:
+                return slot.receiver, slot.dev
+        return None
+
     def _drop_slot(self, slot: _Slot):
         key = slot.key
         self._receivers.pop(key, None)

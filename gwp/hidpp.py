@@ -1,11 +1,13 @@
 """HID++ 2.0 transport over Logitech receivers and direct USB mice (hidapi)."""
 from __future__ import annotations
 
+import threading
 import time
 
 import hid
 
 SHORT_REPORT = 0x10
+LONG_REPORT = 0x11
 SW_ID = 0x01
 ROOT_FEATURE = 0x00
 ERROR_MARKER = 0xFF
@@ -42,6 +44,9 @@ class Receiver:
         self.product_id = product_id
         self.product_name = product_name or ""
         self._feature_cache: dict[tuple[int, int], int | None] = {}
+        # The battery poller and the settings panel share one handle; a reply
+        # belongs to whoever asked last, so requests must not interleave.
+        self._lock = threading.RLock()
 
     @property
     def is_direct(self) -> bool:
@@ -63,30 +68,49 @@ class Receiver:
 
     def call(self, feature: int, function: int, *params, dev: int = 1, timeout: float = 0.5):
         """One HID++ short request; returns the reply report or None."""
+        if not 0 <= function <= 0x0F:
+            # HID++ packs the function into a nibble; 0x10 would wrap into
+            # report id bits and hidapi rejects such a value while writing.
+            raise HidppError(f"function 0x{function:02X} does not fit in a nibble")
         payload = [*params, 0, 0, 0][:3]
         request = [SHORT_REPORT, dev, feature, (function << 4) | SW_ID, *payload]
-        try:
-            self._drain()
-            self.short.write(request)
-        except OSError as exc:
-            raise HidppError(str(exc)) from exc
+        return self._transact(self.short, request, feature, dev, timeout)
 
-        deadline = time.monotonic() + timeout
-        handles = [self.short] if self._shared else [self.short, self.long]
-        while time.monotonic() < deadline:
-            for handle in handles:
-                try:
-                    reply = handle.read(32)
-                except OSError as exc:
-                    raise HidppError(str(exc)) from exc
-                if not reply or len(reply) < 4 or reply[1] != dev:
-                    continue
-                if reply[2] == ERROR_MARKER and reply[3] == feature:
-                    return None
-                if reply[2] == feature and reply[3] == request[3]:
-                    return list(reply)
-            time.sleep(0.004)
-        return None
+    def call_long(self, feature: int, function: int, *params, dev: int = 1, timeout: float = 0.6):
+        """One HID++ long request (20 bytes); features with 4+ parameters need it."""
+        if not 0 <= function <= 0x0F:
+            raise HidppError(f"function 0x{function:02X} does not fit in a nibble")
+        if self._shared:
+            raise HidppError("this endpoint has no long collection")
+        payload = [*params, *([0] * 16)][:16]
+        request = [LONG_REPORT, dev, feature, (function << 4) | SW_ID, *payload]
+        return self._transact(self.long, request, feature, dev, timeout)
+
+    def _transact(self, sink, request, feature: int, dev: int, timeout: float):
+        """Write one request and wait for the matching reply (None on timeout)."""
+        with self._lock:
+            try:
+                self._drain()
+                sink.write(request)
+            except OSError as exc:
+                raise HidppError(str(exc)) from exc
+
+            deadline = time.monotonic() + timeout
+            handles = [self.short] if self._shared else [self.short, self.long]
+            while time.monotonic() < deadline:
+                for source in handles:
+                    try:
+                        reply = source.read(32)
+                    except OSError as exc:
+                        raise HidppError(str(exc)) from exc
+                    if not reply or len(reply) < 4 or reply[1] != dev:
+                        continue
+                    if reply[2] == ERROR_MARKER and reply[3] == feature:
+                        return None
+                    if reply[2] == feature and reply[3] == request[3]:
+                        return list(reply)
+                time.sleep(0.004)
+            return None
 
     def feature_index(self, feature_id: int, dev: int = 1) -> int | None:
         key = (feature_id, dev)
