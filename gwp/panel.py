@@ -704,7 +704,9 @@ class Panel:
                          wraplength=px(210), justify="left")
         title.pack(fill="x")
         note = tk.Label(block,
-                        text=f"{device.kind_text} · {device.status_text}",
+                        text=" · ".join(x for x in (device.kind_text,
+                                                   device.transport_text,
+                                                   device.status_text) if x),
                         bg=base, fg=MUTED, anchor="w", cursor="hand2",
                         font=(UI_FONT, -fs(8)))
         note.pack(fill="x", pady=(px(2), 0))

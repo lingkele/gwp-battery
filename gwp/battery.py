@@ -84,6 +84,8 @@ class MouseBattery:
         self._receivers: dict[tuple, Receiver] = {}
         self._slots: list[_Slot] | None = None
         self._names: dict[tuple, str] = {}
+        self._endpoints: tuple | None = None
+        self._levels: dict[str, int] = {}       # last discharge reading per device
 
     # -- connection ---------------------------------------------------------
     def _receiver_for(self, endpoint: dict) -> Receiver | None:
@@ -110,6 +112,11 @@ class MouseBattery:
                 return True
         return False
 
+    @staticmethod
+    def _signature(endpoints: list[dict]) -> tuple:
+        """Identity of the currently attached HID++ endpoints."""
+        return tuple(sorted((ep["product_id"], ep["short"]) for ep in endpoints))
+
     def _scan(self) -> list[_Slot]:
         """Ask every endpoint and address who is alive and has a battery."""
         slots: list[_Slot] = []
@@ -117,6 +124,7 @@ class MouseBattery:
             endpoints = enumerate_endpoints()
         except OSError:
             return slots
+        self._endpoints = self._signature(endpoints)
         for endpoint in endpoints:
             rx = self._receiver_for(endpoint)
             if rx is None:
@@ -169,20 +177,42 @@ class MouseBattery:
 
     def _where(self, slot: _Slot) -> str:
         if slot.transport == "usb":
-            return "USB 直连"
+            return "有线连接"
         return f"接收器 {slot.dev} 号位"
+
+    def _merge_wired(self, states: list[BatteryState]) -> list[BatteryState]:
+        """Keep one entry per mouse when it is both wired and on the receiver.
+
+        A mouse plugged into USB keeps its radio alive on some models, so the
+        same device could show up twice with different numbers. The wired entry
+        is the one that is actually being charged; drop the receiver clone.
+        """
+        wired = {s.name for s in states if s.transport == "usb" and s.name}
+        if not wired:
+            return states
+        return [s for s in states if s.transport == "usb" or s.name not in wired]
+
+    def _refresh_slots(self) -> None:
+        """Rescan when a cable was plugged in or pulled out."""
+        try:
+            endpoints = enumerate_endpoints()
+        except OSError:
+            return
+        signature = self._signature(endpoints)
+        if signature != self._endpoints or self._slots is None:
+            self._endpoints = signature
+            self._slots = self._scan()
 
     # -- public -------------------------------------------------------------
     def read_all(self) -> list[BatteryState]:
         """Battery of every mouse currently answering."""
-        if not self._slots:
-            self._slots = self._scan()
+        self._refresh_slots()
         if not self._slots:
             # the first sweep often lands while the device is still waking up
             time.sleep(0.25)
             self._slots = self._scan()
         if not self._slots:
-            return [BatteryState(detail="未找到罗技鼠标（接收器与 USB 直连都没有响应）")]
+            return [BatteryState(detail="未找到罗技鼠标（接收器与有线连接都没有响应）")]
 
         states = [state for state in (self._poll(slot) for slot in self._slots) if state]
         if not states:
@@ -191,7 +221,7 @@ class MouseBattery:
             states = [state for state in (self._poll(slot) for slot in self._slots) if state]
         if not states:
             return [BatteryState(detail="罗技鼠标没有响应（可能已休眠或断开）")]
-        return states
+        return self._merge_wired(states)
 
     def read(self) -> BatteryState:
         """The mouse worth showing: lowest charge wins, so it warns first."""
@@ -214,6 +244,7 @@ class MouseBattery:
                 self._drop_slot(slot)
                 return None
             if state.percent is not None:
+                self._settle_level(state)
                 return state
             if attempt == 0:
                 # the mouse may have dozed off: a fresh ping usually wakes it
@@ -226,6 +257,37 @@ class MouseBattery:
                     return None
                 time.sleep(0.2)
         return state
+
+    def _settle_level(self, state: BatteryState) -> None:
+        """Keep the last discharge level while a voltmeter-only device charges.
+
+        A device that only reports voltage (HID++ 0x1001, e.g. the G Pro
+        Wireless) shows the charger voltage, which maps to ~100% no matter how
+        full the cell really is. Showing the level from just before the cable
+        was plugged in is more useful than a flat 100%.
+        """
+        name = state.name
+        if not name or state.percent is None:
+            return
+        if state.charging and not state.full:
+            remembered = self._levels.get(name)
+            if remembered is not None and state.percent >= 97:
+                state.percent = remembered
+                if "按上次读数" not in state.detail:
+                    state.detail = f"{state.detail} · 按上次读数"
+        elif not state.charging:
+            self._levels[name] = state.percent
+
+    def levels(self) -> dict[str, int]:
+        """Last discharge reading per device name, so it survives a restart."""
+        return dict(self._levels)
+
+    def set_levels(self, levels: dict | None) -> None:
+        for name, percent in (levels or {}).items():
+            try:
+                self._levels[str(name)] = int(percent)
+            except (TypeError, ValueError):
+                continue
 
     def _drop_slot(self, slot: _Slot):
         key = slot.key
@@ -281,5 +343,6 @@ class MouseBattery:
 
     def close(self):
         self._slots = None
+        self._endpoints = None
         for key in list(self._receivers):
             self._drop_receiver(key)

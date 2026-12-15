@@ -7,6 +7,7 @@ import os
 import sys
 import threading
 import time
+import traceback
 from pathlib import Path
 
 import pystray
@@ -18,11 +19,12 @@ from gwp.theme import level_color
 
 APP_NAME = "GProBattery"
 APP_TITLE = "设备电量"
-APP_VERSION = "1.2.3"
+APP_VERSION = "1.2.4"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home())) / APP_NAME
 CONFIG_FILE = CONFIG_DIR / "settings.json"
 HISTORY_FILE = CONFIG_DIR / "history.json"
+ERROR_LOG = CONFIG_DIR / "error.log"
 HISTORY_KEEP_SECONDS = 2 * 24 * 3600
 
 COLOR_GOOD = "#3DDC84"
@@ -53,6 +55,7 @@ HELP_TEXT = (
     "设备来源\n"
     "· 罗技鼠标/键盘：直接读 Lightspeed / Bolt / Unifying 接收器，\n"
     "  或用 USB 线直连的型号（HID++ 协议）。\n"
+    "· 插上充电线也会单独列出来，标成「有线连接」，充电时显示「充电中」。\n"
     "· 蓝牙键盘/鼠标（含非罗技品牌）：读 Windows 缓存的蓝牙电池服务。\n"
     "· 不需要安装 Logitech G HUB。"
 )
@@ -75,6 +78,20 @@ def save_settings(settings: dict) -> None:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         CONFIG_FILE.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
     except OSError:
+        pass
+
+
+def log_error(where: str, exc: BaseException) -> None:
+    """Keep a small error log, so a silent tray failure can still be explained."""
+    try:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        if ERROR_LOG.exists() and ERROR_LOG.stat().st_size > 64_000:
+            ERROR_LOG.unlink()
+        with ERROR_LOG.open("a", encoding="utf-8") as handle:
+            handle.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {where}: "
+                         f"{type(exc).__name__}: {exc}\n")
+            traceback.print_exc(file=handle)
+    except Exception:  # noqa: BLE001 - logging must never break the app
         pass
 
 
@@ -209,8 +226,10 @@ class TrayApp:
         self.settings = load_settings()
         self.state = DeviceState(id="pending", detail="启动中", present=False)
         self.monitor = DeviceMonitor()
+        self.monitor.set_levels(self.settings.get("levels") or {})
         self.devices: list[DeviceState] = []
         self.selected: str | None = self.settings.get("selected") or None
+        self.selected_name: str | None = self.settings.get("selected_name") or None
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._ready = False
@@ -245,8 +264,11 @@ class TrayApp:
         """Show this device in the icon and the detail page."""
         self.selected = device_id or None
         self.settings["selected"] = self.selected
+        chosen = next((d for d in self.devices if d.id == self.selected), None)
+        self.selected_name = chosen.name if chosen is not None else None
+        self.settings["selected_name"] = self.selected_name
         save_settings(self.settings)
-        current = pick(self.devices, self.selected)
+        current = pick(self.devices, self.selected, self.selected_name)
         if current is not None:
             self.state = current
         self._apply()
@@ -335,12 +357,13 @@ class TrayApp:
         while not self._stop.is_set():
             try:
                 devices = self.monitor.poll()
-            except Exception:  # never let the loop die
+            except Exception as exc:  # never let the loop die
+                log_error("poll", exc)
                 devices = []
             try:
                 self._on_devices(devices)
-            except Exception:
-                pass
+            except Exception as exc:
+                log_error("apply", exc)
             delay = self._delay()
             self._wake.wait(delay)
             self._wake.clear()
@@ -354,7 +377,16 @@ class TrayApp:
 
     def _on_devices(self, devices: list[DeviceState]) -> None:
         self.devices = devices
-        current = pick(devices, self.selected)
+        current = pick(devices, self.selected, self.selected_name)
+        if (current is not None and self.selected and self.selected_name
+                and current.name == self.selected_name
+                and current.id != self.selected):
+            # The id moved to another transport (a cable was plugged in), so
+            # follow it instead of silently falling back to another device.
+            self.selected = current.id
+            self.settings["selected"] = current.id
+            save_settings(self.settings)
+            self._refresh_menu()
         if current is None:
             current = DeviceState(id="none", detail="没有找到带电池的设备", present=False)
         self.state = current
@@ -367,6 +399,10 @@ class TrayApp:
         self._record(devices)
         self._apply()
         self._check_alerts(current)
+        levels = self.monitor.levels()
+        if levels != (self.settings.get("levels") or {}):
+            self.settings["levels"] = levels
+            save_settings(self.settings)
         self.panel.push(self.snapshot())
 
     def _check_alerts(self, state: DeviceState) -> None:

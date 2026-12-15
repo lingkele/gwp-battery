@@ -11,11 +11,12 @@ from __future__ import annotations
 import sys
 import threading
 import time
+import math
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gwp.devices import DeviceMonitor, pick  # noqa: E402
+from gwp.devices import DeviceMonitor, DeviceState, pick  # noqa: E402
 from gwp.panel import Panel  # noqa: E402
 from tools import capture  # noqa: E402
 
@@ -35,10 +36,11 @@ class LiveApp:
         state = self.current
         base = state.percent or 50
         history = []
-        for step in range(72, 0, -1):
-            ts = self.updated - step * 20 * 60
-            drift = int(6 * (step / 72.0))
-            history.append((ts, max(1, min(100, base + drift + (step % 3)))))
+        for step in range(180, 0, -1):          # one sample a minute over 1 h
+            ts = self.updated - step * 20
+            drift = 6 * (step / 180.0)          # the battery was fuller earlier
+            wobble = 1.2 * math.sin(step / 7.0)
+            history.append((ts, max(1, min(100, round(base + drift + wobble)))))
         return {
             "state": state,
             "devices": self.devices,
@@ -75,11 +77,32 @@ class LiveApp:
         self.autostart = bool(value)
 
 
+class DemoApp(LiveApp):
+    """Fixed sample data, so the README screenshots never depend on hardware."""
+
+    def __init__(self) -> None:
+        self.monitor = None
+        self.devices = [
+            DeviceState(id="hidpp:50489:01", name="G Pro Wireless Gaming Mouse",
+                        kind="mouse", percent=62, voltage_mv=3860,
+                        transport="receiver", detail="接收器 1 号位 · HID++ 0x1001"),
+            DeviceState(id="bt:demo", name="Varmilo VD-1", kind="keyboard",
+                        percent=87, transport="bluetooth",
+                        detail="蓝牙 · Windows 电池服务"),
+        ]
+        self.current = self.devices[0]
+        self.notify_low = True
+        self.autostart = False
+        self.updated = time.time()
+
+
 def main() -> int:
-    page = sys.argv[1] if len(sys.argv) > 1 else "detail"
-    out = Path(sys.argv[2] if len(sys.argv) > 2 else f"panel-{page}.png")
-    span = int(sys.argv[3]) if len(sys.argv) > 3 else 3600
-    app = LiveApp()
+    args = [a for a in sys.argv[1:] if a != "--demo"]
+    demo = "--demo" in sys.argv[1:]
+    page = args[0] if args else "detail"
+    out = Path(args[1] if len(args) > 1 else f"panel-{page}.png")
+    span = int(args[2]) if len(args) > 2 else 3600
+    app = DemoApp() if demo else LiveApp()
     panel = Panel(app)
     panel._range = span
 

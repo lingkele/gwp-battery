@@ -44,8 +44,11 @@
 | 设备类型 | 读取方式 |
 | --- | --- |
 | 罗技无线鼠标（Lightspeed / Bolt / Unifying 接收器） | HID++ 2.0，逐个 device index ping 找出在线设备 |
-| 罗技鼠标用 USB 线直连 | 同一条代码路径，device index `0xFF` |
+| 罗技鼠标用 USB 线直连（边充边用） | 同一条代码路径，device index `0xFF`；显示为「有线连接」，充电时状态是「充电中」 |
 | 蓝牙键盘 / 鼠标（含非罗技品牌） | Windows 缓存的蓝牙电池服务 |
+
+插拔数据线不需要重启：程序每轮都会重新看一眼当前接了哪些 HID++ 端点，
+有线设备出现或消失时会自动重新扫描；同一只鼠标同时挂在接收器和线上时只保留有线那条。
 
 设备的电量优先级尝试：`0x1004` UnifiedBattery → `0x1000` BatteryStatus → `0x1001` BatteryVoltage
 （G Pro Wireless 只有 `0x1001`，用锂电放电曲线把大端电压换算成百分比，曲线与 Solaar 一致）。
@@ -54,6 +57,8 @@
 
 - 百分比来自电压换算，和 G HUB 显示的数字可能差 1–3%；
 - 接收器不在时托盘显示「未连接」，插回后 5 秒内自动恢复；
+- 只有 `0x1001` 电压功能的鼠标（如 G Pro Wireless）在充电时电压会顶到 100%，
+  这时程序会显示最近一次放电读数并标注「按上次读数」，没有历史读数时才显示 100%；
 - 蓝牙设备的电量是 Windows 缓存值，系统没刷新时会显示旧数据；
 - 单文件 exe 首次启动会自解压到 `%TEMP%`，杀毒软件偶尔会多看它一眼。
 
@@ -93,6 +98,9 @@ gwp/bluetooth.py   CfgMgr32 读 Windows 蓝牙电池属性
 gwp/theme.py       颜色分级（绿 / 黄 / 红 / 灰）
 gwp/panel.py       桌面面板（Tkinter）：表盘、曲线、所有设备页、开关
 tools/             构建、截图与冒烟测试（capture.py 离屏截窗口，panel/click/setup/uninstall_smoke.py）
+                   截图：python tools/panel_preview.py detail panel-demo.png --demo
+                         （page 可取 detail / devices / help，加 --demo 用固定示例数据，不加则读真实硬件）
+                   回归：wired_smoke.py（有线/热插拔/充电读数）、page_move.py（切页后窗口位置不变）
 assets/app.ico     程序图标
 build.ps1          一键构建三个 exe
 ```

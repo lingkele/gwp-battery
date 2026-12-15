@@ -69,6 +69,12 @@ class DeviceState:
         return {"mouse": "鼠标", "keyboard": "键盘"}.get(self.kind, "设备")
 
     @property
+    def transport_text(self) -> str:
+        """Short hint about how the device is attached right now."""
+        return {"usb": "有线连接", "receiver": "接收器",
+                "bluetooth": "蓝牙"}.get(self.transport, "")
+
+    @property
     def accent(self) -> str:
         return level_color(self.percent)
 
@@ -124,14 +130,27 @@ class DeviceMonitor:
     def close(self):
         self._hidpp.close()
 
+    def levels(self) -> dict[str, int]:
+        return self._hidpp.levels()
 
-def pick(devices: list[DeviceState], selected: str | None) -> DeviceState | None:
+    def set_levels(self, levels: dict | None) -> None:
+        self._hidpp.set_levels(levels)
+
+
+def pick(devices: list[DeviceState], selected: str | None,
+         selected_name: str | None = None) -> DeviceState | None:
     """The device to show: the chosen one, else the one needing attention most."""
     if not devices:
         return None
     if selected:
         for device in devices:
             if device.id == selected:
+                return device
+    if selected_name:
+        # The id embeds the transport, so it changes when a cable is plugged
+        # in; the name is what the user actually picked.
+        for device in devices:
+            if device.name and device.name == selected_name:
                 return device
     known = [d for d in devices if d.percent is not None]
     if known:
